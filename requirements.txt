@@ -4,4 +4,3 @@ python-multipart
 websockets
 psycopg2-binary
 requests
-dnslib

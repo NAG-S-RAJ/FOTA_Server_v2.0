@@ -20,6 +20,7 @@ import zipfile
 
 
 ROOT = Path(__file__).parent
+TBM_ROOT = ROOT.parent.parent / "tbm_sw"
 
 
 def load_server_functions(namespace, names):
@@ -1005,7 +1006,7 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
 
 class CampaignDeviceTests(unittest.TestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("campaign_control", ROOT / "campaign_control.py")
+        spec = importlib.util.spec_from_file_location("campaign_control", TBM_ROOT / "campaign_control.py")
         self.module = importlib.util.module_from_spec(spec)
         with patch.dict("sys.modules", {"requests": SimpleNamespace()}):
             spec.loader.exec_module(self.module)
@@ -1065,8 +1066,9 @@ class SgwDecoderTests(unittest.TestCase):
     TESTER = bytes.fromhex("020000000001")
 
     def setUp(self):
-        import sgw_decoder
-        self.decoder = sgw_decoder
+        spec = importlib.util.spec_from_file_location("sgw_decoder", TBM_ROOT / "sgw_decoder.py")
+        self.decoder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.decoder)
 
     def ipv4_frame(self, source_mac, destination_mac, protocol, transport):
         ip = bytearray(20)
