@@ -46,6 +46,47 @@ def dns_name(value):
     return name
 
 
+def dns_ttl(value):
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("DNS TTL must be an integer") from exc
+    if not 0 <= number <= 4294967295:
+        raise argparse.ArgumentTypeError("DNS TTL must be between 0 and 4294967295")
+    return number
+
+
+def dns_record(value):
+    hostname, separator, address = value.partition("=")
+    if not separator:
+        raise argparse.ArgumentTypeError("DNS record must be HOSTNAME=IP")
+    return dns_name(hostname), ipv4(address)
+
+
+class SampleDNSResolver:
+    def __init__(self, records, ttl):
+        self.records = records
+        self.ttl = ttl
+
+    def resolve(self, request, handler):
+        from dnslib import A, QTYPE, RCODE, RR
+
+        response = request.reply(ra=1, aa=0)
+        question = request.q
+        name = str(question.qname).rstrip(".").lower()
+        if name not in self.records or question.qclass != 1:
+            response.header.rcode = RCODE.REFUSED
+            log(f"DNS refused query for {name}")
+        elif question.qtype == QTYPE.A:
+            answer_ip = self.records[name]
+            response.add_answer(RR(question.qname, QTYPE.A, rclass=1,
+                                   ttl=self.ttl, rdata=A(answer_ip)))
+            log(f"DNS reply: {name} -> {answer_ip} (TTL {self.ttl})")
+        else:
+            log(f"DNS query for {name}: type {question.qtype}, no answer")
+        return response
+
+
 def create_listener(address, listen_port):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -136,6 +177,14 @@ def parser():
                          help="exact SGW DNS hostname to answer")
     command.add_argument("--interface", default="eth0")
     command.add_argument("--local-ip", type=ipv4, default="192.168.4.35")
+    command.add_argument("--answer-ip", type=ipv4,
+                         help="IPv4 address returned in DNS answers (default: local IP)")
+    command.add_argument("--record", type=dns_record, action="append", default=[],
+                         help="additional DNS record as HOSTNAME=IP; can be repeated")
+    command.add_argument("--sample-dns-flags", action="store_true",
+                         help="use a non-authoritative DNS reply like the supplied sample")
+    command.add_argument("--dns-ttl", type=dns_ttl, default=0,
+                         help="DNS answer TTL in seconds for --sample-dns-flags (default: 0)")
     command.add_argument("--sgw-ip", type=ipv4, default="192.168.4.112")
     command.add_argument("--capture", default="sgw-network-test.pcap")
     command.add_argument("--cert", help="PEM server certificate including any required chain")
@@ -152,6 +201,12 @@ def parser():
 def main(argv=None):
     command = parser()
     args = command.parse_args(argv)
+    answer_ip = args.answer_ip or args.local_ip
+    records = {args.hostname: answer_ip}
+    for hostname, address in args.record:
+        if hostname in records:
+            command.error(f"duplicate DNS hostname: {hostname}")
+        records[hostname] = address
     if bool(args.cert) != bool(args.key):
         command.error("--cert and --key must be provided together")
     if args.client_ca and not args.cert:
@@ -160,7 +215,8 @@ def main(argv=None):
         command.error("this tool requires Linux with dnsmasq and tcpdump")
     if os.geteuid() != 0:
         command.error("run as root (sudo) to bind ports 53/443 and capture traffic")
-    for program in ("dnsmasq", "tcpdump"):
+    programs = ("tcpdump",) if args.sample_dns_flags else ("dnsmasq", "tcpdump")
+    for program in programs:
         if not shutil.which(program):
             command.error(f"{program} not found; install it before running this tool")
     capture = Path(args.capture)
@@ -169,6 +225,7 @@ def main(argv=None):
 
     processes = []
     listeners = []
+    dns_servers = []
     stop = threading.Event()
     try:
         if args.cert:
@@ -202,12 +259,27 @@ def main(argv=None):
                            " and (udp port 53 or udp port 13400 or tcp))"]
         with capture.open("xb") as capture_file:
             processes.append(("tcpdump", subprocess.Popen(capture_command, stdout=capture_file)))
-        dns_command = ["dnsmasq", "--no-daemon", "--conf-file=/dev/null", "--no-resolv",
-                       "--no-hosts", "--no-poll", "--log-queries", "--bind-interfaces",
-                       "--listen-address=" + args.local_ip,
-                       "--host-record=" + args.hostname + "," + args.local_ip]
-        processes.append(("dnsmasq", subprocess.Popen(dns_command)))
-        log(f"DNS: {args.hostname} -> {args.local_ip}; capture: {capture}")
+        if args.sample_dns_flags:
+            try:
+                from dnslib.server import DNSLogger, DNSServer
+            except ImportError as exc:
+                raise RuntimeError("--sample-dns-flags requires dnslib; install the dnslib package") from exc
+            resolver = SampleDNSResolver(records, args.dns_ttl)
+            for use_tcp in (False, True):
+                server = DNSServer(resolver, address=args.local_ip, port=53, tcp=use_tcp,
+                                   logger=DNSLogger("error", prefix=False))
+                server.start_thread()
+                dns_servers.append(server)
+        else:
+            dns_command = ["dnsmasq", "--no-daemon", "--conf-file=/dev/null", "--no-resolv",
+                           "--no-hosts", "--no-poll", "--log-queries", "--bind-interfaces",
+                           "--listen-address=" + args.local_ip]
+            dns_command.extend("--host-record=" + hostname + "," + address
+                               for hostname, address in records.items())
+            processes.append(("dnsmasq", subprocess.Popen(dns_command)))
+        for hostname, address in records.items():
+            log(f"DNS: {hostname} -> {address}")
+        log(f"Capture: {capture}")
         log("Capture and DNS must start successfully; watch for their error messages.")
         stop.wait(1)
         for name, process in processes:
@@ -230,6 +302,9 @@ def main(argv=None):
         stop.set()
         for listener in listeners:
             listener.close()
+        for server in dns_servers:
+            server.stop()
+            server.server.server_close()
         for _, process in reversed(processes):
             if process.poll() is None:
                 process.terminate()
