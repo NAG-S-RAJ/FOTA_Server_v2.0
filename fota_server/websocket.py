@@ -1,3 +1,5 @@
+"""Device WebSocket authentication, heartbeats, campaign events, and traffic logs."""
+
 import hashlib
 import json
 import secrets
@@ -17,6 +19,7 @@ router = APIRouter(tags=["Devices"])
 async def websocket_endpoint(
     websocket: WebSocket
 ):
+    """Authenticate a VIN, then process device messages only from its approved socket."""
 
     await websocket.accept()
 
@@ -72,6 +75,7 @@ async def websocket_endpoint(
 
                 vin = data["vin"]
 
+                # Keep the challenge tied to this VIN and expire it if the client delays its response.
                 challenge = secrets.token_hex(16)
 
                 state.pending_auth[vin] = {
@@ -112,7 +116,7 @@ async def websocket_endpoint(
                
                challenge = state.pending_auth[vin]["challenge"]
 
-               if time.time() - state.pending_auth[vin]["timestamp"] > 60:
+               if time.time() - state.pending_auth[vin]["timestamp"] > 60:  # Challenges are single-use and expire after one minute.
 
                    state.add_log(
                        f"[AUTH][AUTH_TIMEOUT] vin={vin} challenge older than 60s; closing"
@@ -208,6 +212,7 @@ async def websocket_endpoint(
 
                else:
 
+                   # Unknown VINs authenticate first but remain unable to send approved-device messages.
                    state.pending_tbms[vin] = websocket
 
                    state.add_log(
@@ -235,7 +240,7 @@ async def websocket_endpoint(
                     f"[DEVICE][PING] vin={vin} type={msg_type}"
                 )
 
-                # Executed campaigns for this vehicle are only sent once it pings.
+                # Offline executions and due retries dispatch only after an approved vehicle pings.
                 await dispatch_waiting_campaigns(vin, websocket)
 
             elif msg_type == "campaign_ack":

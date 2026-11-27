@@ -1,3 +1,5 @@
+"""FastAPI app factory, system routes, router registration, and process lifespan."""
+
 import asyncio
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
@@ -98,6 +100,7 @@ async def upload_capture(request: Request):
         if bytes(signature) != b"\x0a\x0d\x0d\x0a":
             raise HTTPException(status_code=400, detail="Upload is not a PCAPNG capture")
         capture_path = os.path.join(settings.CAPTURE_FOLDER, "FOTA_Capture.pcapng")
+        # Replace the published capture only after the complete upload passes size and format checks.
         os.replace(temporary_path, capture_path)
     finally:
         if os.path.exists(temporary_path):
@@ -115,6 +118,7 @@ async def get_logs():
 
 @asynccontextmanager
 async def campaign_lifespan(application):
+    """Initialize shared services once and stop background work before closing the DB."""
     state.add_log("[SERVER][STARTING] initializing database and campaign watchdog")
     database.initialize_database()
     os.makedirs(settings.UPLOAD_FOLDER, exist_ok=True)
@@ -132,6 +136,7 @@ async def campaign_lifespan(application):
 
 
 def create_app():
+    """Build the app with all API groups mounted under one lifespan."""
     application = FastAPI(lifespan=campaign_lifespan)
     application.add_middleware(
         CORSMiddleware,

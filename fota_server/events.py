@@ -1,7 +1,10 @@
+"""Persist campaign history without taking down the main workflow on log failure."""
+
 from . import database, state
 
 
 def record_campaign_event(campaign_id, vin, event_type, status="", detail=""):
+    """Write a bounded history event and report storage errors to the server log."""
     try:
         database.ensure_connection()
         database.cursor.execute(

@@ -1,3 +1,5 @@
+"""Registered vehicle routes and operator approval/rejection of connected TBMs."""
+
 from datetime import datetime
 import json
 from zoneinfo import ZoneInfo
@@ -201,6 +203,7 @@ async def get_registered_tbms():
 
 @router.post("/approve/{vin}")
 async def approve(vin: str):
+    """Persist a pending VIN before moving its socket into the approved registry."""
 
     if vin not in state.pending_tbms:
 

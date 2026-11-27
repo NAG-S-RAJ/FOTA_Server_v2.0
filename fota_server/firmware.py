@@ -1,3 +1,5 @@
+"""GitHub-backed firmware upload, latest-version metadata, history, and download routes."""
+
 import base64
 from datetime import datetime
 import json
@@ -60,6 +62,7 @@ def upload_to_github(path, content):
 
 
 def normalize_latest_firmware(latest):
+    """Translate legacy BCM metadata to SPAAK naming without mutating the caller's object."""
     latest = dict(latest)
     if "BCM" in latest:
         previous = latest.pop("BCM")
@@ -121,6 +124,7 @@ def update_latest_json(data, sha):
         "branch": settings.GITHUB_BRANCH
     }
     
+    # GitHub requires the current content SHA when replacing an existing repository file.
     if sha:
         body["sha"] = sha
     

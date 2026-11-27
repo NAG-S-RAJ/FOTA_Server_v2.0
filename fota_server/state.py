@@ -1,3 +1,5 @@
+"""Process-local online-device registries and bounded in-memory server logs."""
+
 from datetime import datetime
 
 pending_auth = {}

@@ -20,7 +20,7 @@ import zipfile
 
 
 ROOT = Path(__file__).parent
-TBM_ROOT = ROOT.parent.parent / "tbm_sw"
+TBM_ROOT = ROOT.parent.parent / "TBM_SW" / "tbm"
 
 
 def load_server_functions(namespace, names):

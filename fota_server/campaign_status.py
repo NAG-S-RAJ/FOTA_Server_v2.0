@@ -1,10 +1,15 @@
+"""Pure campaign status, timeout, and download-progress rules."""
+
+
 def is_active_campaign_status(status):
+    """Return whether the watchdog should still monitor this campaign."""
     status = str(status or "").strip().lower()
     return status in ("sent", "acknowledged", "running", "executing", "in_progress") or status.startswith("downloading")
 
 
 def campaign_timeout_error(status, last_heartbeat_at, last_progress_at, now,
                            heartbeat_timeout=600, ack_timeout=600, running_timeout=600):
+    """Select the heartbeat, acknowledgement, or stalled-progress timeout for an active campaign."""
     if not is_active_campaign_status(status):
         return None
     if now - last_heartbeat_at >= heartbeat_timeout:
@@ -19,6 +24,7 @@ def campaign_timeout_error(status, last_heartbeat_at, last_progress_at, now,
 
 
 def campaign_progress_value(status):
+    """Parse a bounded percentage only from statuses in the 'downloading N%' form."""
     status = str(status).strip().lower()
     if not status.startswith("downloading"):
         return None

@@ -1,3 +1,5 @@
+"""Local firmware storage, safe downloads, and SHA-256 helpers."""
+
 import hashlib
 import os
 
@@ -28,6 +30,7 @@ def get_sha256(filepath):
 async def upload(
     file: UploadFile = File(...)
 ):
+    """Store a basename-only firmware filename and include its digest in server logs."""
 
     filename = os.path.basename(file.filename or "")
     if not filename or filename != file.filename:
@@ -61,6 +64,7 @@ async def upload(
 async def file_download(
     filename: str
 ):
+    """Serve only files directly inside the configured upload directory."""
 
     path = os.path.join(
         settings.UPLOAD_FOLDER,

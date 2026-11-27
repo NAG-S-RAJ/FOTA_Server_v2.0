@@ -1,12 +1,16 @@
+"""PostgreSQL connection lifecycle and idempotent schema migrations."""
+
 import psycopg2
 
 from . import config as settings, state
 
-conn = None
+conn = None  # Shared process-wide handles; ensure_connection refreshes them after disconnects.
 cursor = None
+# Route modules read these shared handles so reconnects remain visible across the process.
 
 
 def connect_db():
+    """Replace the module-level connection and cursor used by route modules."""
     global conn, cursor
 
     conn = psycopg2.connect(settings.DATABASE_URL)
@@ -17,6 +21,7 @@ def connect_db():
 
 
 def ensure_connection():
+    """Reconnect stale shared handles before a request or watchdog query."""
     global conn, cursor
 
     try:
@@ -36,6 +41,7 @@ def ensure_connection():
 
 
 def migrate_spaak_schema(database_cursor):
+    """Rename legacy BCM columns and values while preserving existing SPAAK data."""
     columns = (
         ("registered_tbms", "bcm_version", "spaak_version"),
         ("campaigns", "bcm_target_version", "spaak_target_version"),
@@ -62,6 +68,7 @@ def migrate_spaak_schema(database_cursor):
 
 
 def initialize_database():
+    """Create missing tables/columns and apply backward-compatible migrations."""
     connect_db()
 
     cursor.execute("""

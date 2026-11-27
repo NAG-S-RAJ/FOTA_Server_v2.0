@@ -1,3 +1,5 @@
+"""Environment-backed settings and storage paths shared by server modules."""
+
 import os
 from pathlib import Path
 

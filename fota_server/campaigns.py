@@ -1,3 +1,5 @@
+"""Campaign routes and the scheduled, retry, dispatch, and watchdog workflows."""
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
@@ -19,6 +21,7 @@ def format_epoch(value):
 
 def campaign_payload(campaign_id, target_ecu, campaign_name, sgw_target_version,
                      spaak_target_version, sgw_firmware, spaak_firmware):
+    """Build the device message with local firmware URLs and checksums for selected ECUs."""
     message = {
         "type": "campaign",
         "campaign_id": campaign_id,
@@ -112,8 +115,8 @@ async def dispatch_waiting_campaigns(vin, websocket, now=None):
         state.add_log(f"[DISPATCH][VEHICLE_BUSY] vin={vin} active campaign={active[0]} status={active[1]}; "
                       f"{len(waiting)} waiting campaign(s) deferred")
         return None
-    retry_threshold = now - settings.CAMPAIGN_RETRY_DELAY_SECONDS
-    row = next((item for item in waiting
+    retry_threshold = now - settings.CAMPAIGN_RETRY_DELAY_SECONDS  # failed_at must be older than the configured delay.
+    row = next((item for item in waiting  # Preserve creation order while skipping retries not due yet.
                 if item[7] == "waiting_vehicle" or (item[8] or 0) <= retry_threshold), None)
     if row is None:
         remaining = min((item[8] or 0) - retry_threshold for item in waiting)
@@ -136,6 +139,7 @@ async def dispatch_waiting_campaigns(vin, websocket, now=None):
         record_campaign_event(campaign_id, vin, "Failed", "FAILED", f"{error} (FIRMWARE_MISSING)")
         return None
     if waiting_status == "waiting_vehicle":
+        # Conditional updates claim work once, even if heartbeats arrive concurrently.
         database.cursor.execute(
             """
             UPDATE campaigns
@@ -155,6 +159,7 @@ async def dispatch_waiting_campaigns(vin, websocket, now=None):
                               "Vehicle connected and pinged. Deployment package sent to the vehicle.")
         attempt_label = "Campaign"
     else:
+        # A retry starts only after its delay; increment the attempt count in the same claim.
         database.cursor.execute(
             """
             UPDATE campaigns
@@ -340,6 +345,7 @@ async def start_scheduled_campaigns(now=None):
 
 
 async def campaign_watchdog():
+    """Periodically start due schedules and expire campaigns with stale heartbeat/progress."""
     state.add_log(f"[WATCHDOG][STARTED] interval={settings.CAMPAIGN_WATCHDOG_INTERVAL_SECONDS}s "
                   f"ack_timeout={settings.CAMPAIGN_ACK_TIMEOUT_SECONDS}s "
                   f"running_timeout={settings.CAMPAIGN_RUNNING_TIMEOUT_SECONDS}s "
@@ -595,6 +601,7 @@ async def campaign(
             "message": "Server initiated must be one of: immediate, scheduled."
         })
     if initiation == "scheduled":
+        # Scheduled campaigns must have a future start; the watchdog later routes them through normal Execute.
         if scheduled_at is None or scheduled_at <= time.time():
             state.add_log(f"[CAMPAIGN][INVALID_SCHEDULE] campaign={campaign_id} scheduled_at={scheduled_at}")
             raise HTTPException(status_code=422, detail={
@@ -644,6 +651,7 @@ async def campaign(
     state.add_log(f"[CAMPAIGN][VEHICLE_{'ONLINE' if vehicle_online else 'OFFLINE'}] campaign={campaign_id} vin={vin}")
 
     if sgw_firmware and spaak_firmware:
+        # Firmware selection determines the ECU target communicated to the vehicle.
         target_ecu = "BOTH"
     elif sgw_firmware:
         target_ecu = "SGW"
@@ -676,7 +684,7 @@ async def campaign(
         return {"status": "error", "code": "FIRMWARE_MISSING", "message": str(error)}
 
     database.ensure_connection()
-    send_now = execute and vehicle_online
+    send_now = execute and vehicle_online  # Explicit Execute is immediate only for a connected vehicle.
     if execute:
         new_status = "sent" if send_now else "waiting_vehicle"
     else:
@@ -684,6 +692,7 @@ async def campaign(
     execution_started_at = time.time() if send_now else None
     try:
         if existing is not None:
+            # Guard the transition so two Execute requests cannot claim the same pending campaign.
             database.cursor.execute(
                 """
                 UPDATE campaigns SET status=%s, execution_started_at=%s,
@@ -764,6 +773,7 @@ async def campaign(
                 "message": "Campaign created and awaiting execution."}
 
     if not send_now:
+        # Preserve Execute intent while offline; the next approved heartbeat will dispatch this row.
         message = "Vehicle is offline. Campaign will start when the vehicle connects and pings."
         record_campaign_event(campaign_id, vin, "Waiting for Vehicle", "PENDING", message)
         state.add_log(f"[EXECUTE][VEHICLE_OFFLINE] campaign={campaign_id} vin={vin} initiation={initiation} "

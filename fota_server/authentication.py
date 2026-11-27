@@ -1,3 +1,5 @@
+"""Operator password hashing, signed sessions, role policy, and request auditing."""
+
 import base64
 import hashlib
 import hmac
@@ -13,7 +15,7 @@ from . import config as settings, database, state
 
 router = APIRouter(tags=["Authentication"])
 TOKEN_LIFETIME_SECONDS = 8 * 60 * 60
-PASSWORD_HASH_ITERATIONS = 310_000
+PASSWORD_HASH_ITERATIONS = 310_000  # PBKDF2 work factor used for newly generated password hashes.
 ROLE_LEVELS = {"viewer": 0, "operator": 1, "admin": 2}
 
 
@@ -22,6 +24,7 @@ def _encode(value):
 
 
 def hash_password(password, salt=None):
+    """Encode a PBKDF2-SHA256 hash together with its iteration count and salt."""
     salt_bytes = salt.encode("utf-8") if isinstance(salt, str) else salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, PASSWORD_HASH_ITERATIONS)
     return f"pbkdf2_sha256${PASSWORD_HASH_ITERATIONS}${_encode(salt_bytes)}${digest.hex()}"
@@ -47,12 +50,14 @@ def issue_token(username, role, now=None):
         "role": role,
         "exp": int((time.time() if now is None else now) + TOKEN_LIFETIME_SECONDS)
     }, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    # The payload is authenticated with HMAC; the token is signed, not encrypted.
     encoded_payload = _encode(payload)
     signature = hmac.new(settings.SESSION_SECRET.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256).digest()
     return encoded_payload + "." + _encode(signature)
 
 
 def verify_token(token, now=None):
+    """Verify token signature, expiry, and current configured role before accepting it."""
     if not settings.SESSION_SECRET or not isinstance(token, str):
         return None
     try:
@@ -68,7 +73,7 @@ def verify_token(token, now=None):
         user = settings.OPERATOR_USERS.get(username)
         if not isinstance(user, dict) or user.get("role") != role or role not in ROLE_LEVELS:
             return None
-        if int(payload["exp"]) <= (time.time() if now is None else now):
+        if int(payload["exp"]) <= (time.time() if now is None else now):  # Expired sessions are rejected before route handling.
             return None
         return {"username": username, "role": role, "expires_at": int(payload["exp"])}
     except (ValueError, TypeError, KeyError, json.JSONDecodeError, UnicodeDecodeError):
@@ -94,6 +99,7 @@ async def login(credentials: dict):
 
 
 def _required_role(method, path):
+    """Map API operations to the minimum viewer, operator, or admin role."""
     if path in ("/logs", "/download_logs", "/github_test"):
         return "admin"
     admin_paths = (
@@ -111,6 +117,8 @@ def _required_role(method, path):
 
 
 class OperatorAuthMiddleware(BaseHTTPMiddleware):
+    """Enforce role-based access and audit all mutating operator requests."""
+
     async def dispatch(self, request, call_next):
         if (request.method == "OPTIONS" or request.url.path in ("/", "/auth/login") or
             request.method == "GET" and request.url.path.startswith("/files/")):

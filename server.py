@@ -1,3 +1,5 @@
+"""ASGI entry point and local Uvicorn launcher for the modular FOTA server."""
+
 from fota_server.application import create_app
 
 app = create_app()
