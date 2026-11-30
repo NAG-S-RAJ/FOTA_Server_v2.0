@@ -116,6 +116,12 @@ async def get_logs():
     return state.logs
 
 
+@router.delete("/logs")
+async def clear_logs():
+    state.logs.clear()
+    return {"status": "cleared"}
+
+
 @asynccontextmanager
 async def campaign_lifespan(application):
     """Initialize shared services once and stop background work before closing the DB."""

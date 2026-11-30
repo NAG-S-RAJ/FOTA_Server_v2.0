@@ -825,7 +825,7 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_http_endpoints_remain_registered(self):
         expected = {
             ("get", "/"), ("get", "/health/ready"), ("get", "/pending"), ("get", "/tbms"),
-            ("get", "/logs"), ("get", "/download_logs"), ("get", "/campaigns"),
+            ("get", "/logs"), ("delete", "/logs"), ("get", "/download_logs"), ("get", "/campaigns"),
             ("put", "/upload_capture"),
             ("post", "/campaign"), ("delete", "/campaign/{campaign_id}"), ("get", "/campaign/{campaign_id}"),
             ("post", "/campaign/{campaign_id}/execute"), ("post", "/campaign/{campaign_id}/stop"),
@@ -840,6 +840,14 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
         actual = {(method, path) for path, methods in self.app.openapi()["paths"].items() for method in methods}
         self.assertEqual(actual, expected)
         self.assertEqual(await self.request("GET", "/"), (200, {"status": "running"}))
+
+    async def test_clear_logs_clears_activity_and_sgw_entries(self):
+        self.state.logs[:] = ["activity entry", "[SGW][TRAFFIC] packet"]
+        status, result = await self.request("DELETE", "/logs")
+        self.assertEqual((status, result), (200, {"status": "cleared"}))
+        self.assertEqual(await self.request("GET", "/logs"), (200, []))
+        self.state.logs.append("new activity")
+        self.assertEqual(await self.request("GET", "/logs"), (200, ["new activity"]))
 
     async def test_download_logs_zip_contains_text_log_and_uploaded_pcapng(self):
         capture = b"\x0a\x0d\x0d\x0a" + b"pcapng test data"
