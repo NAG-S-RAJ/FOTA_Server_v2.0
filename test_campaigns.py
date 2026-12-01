@@ -836,7 +836,9 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_http_endpoints_remain_registered(self):
         expected = {
             ("get", "/"), ("get", "/health/ready"), ("get", "/pending"), ("get", "/tbms"),
-            ("get", "/logs"), ("delete", "/logs"), ("get", "/download_logs"), ("get", "/campaigns"),
+            ("get", "/logs"), ("get", "/logs/updates"), ("delete", "/logs"),
+            ("get", "/download_logs"), ("get", "/campaigns"),
+            ("get", "/campaigns/summary"), ("get", "/campaigns/page"),
             ("put", "/upload_capture"),
             ("post", "/campaign"), ("delete", "/campaign/{campaign_id}"), ("get", "/campaign/{campaign_id}"),
             ("post", "/campaign/{campaign_id}/execute"), ("post", "/campaign/{campaign_id}/stop"),
@@ -859,6 +861,25 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.request("GET", "/logs"), (200, []))
         self.state.logs.append("new activity")
         self.assertEqual(await self.request("GET", "/logs"), (200, ["new activity"]))
+
+    async def test_incremental_logs_return_only_entries_after_cursor(self):
+        self.state.logs[:] = ["first entry"]
+        self.state.log_sequences.clear()
+        self.state.next_log_sequence = 0
+        self.state.log_generation = "test-generation"
+
+        status, initial = await self.request("GET", "/logs/updates")
+        self.assertEqual(status, 200)
+        self.assertTrue(initial["reset"])
+        self.assertEqual([entry["message"] for entry in initial["entries"]], ["first entry"])
+
+        self.state.logs.append("second entry")
+        status, update = await self.request("GET", "/logs/updates", {
+            "generation": initial["generation"], "after": initial["cursor"]
+        })
+        self.assertEqual(status, 200)
+        self.assertFalse(update["reset"])
+        self.assertEqual([entry["message"] for entry in update["entries"]], ["second entry"])
 
     async def test_download_logs_zip_contains_text_log_and_uploaded_pcapng(self):
         capture = b"\x0a\x0d\x0d\x0a" + b"pcapng test data"
@@ -932,6 +953,47 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
         status, result = await self.request("GET", "/logs")
         self.assertEqual(status, 200)
         self.assertTrue(any("Campaign stopped" in message for message in result))
+
+    async def test_campaign_summary_and_filtered_pages(self):
+        now = datetime.now(timezone.utc)
+        self.database.executemany(
+            "INSERT INTO campaigns (campaign_id, vin, status, created_at) VALUES (?, ?, ?, ?)",
+            [
+                ("page-stopped-1", "VIN-A", "stopped", "2026-11-20T12:00:00+00:00"),
+                ("page-stopped-2", "VIN-A", "stopped", "2026-11-19T12:00:00+00:00"),
+                ("page-failed", "VIN-B", "failed", "2026-11-18T12:00:00+00:00"),
+                ("page-recent", "VIN-C", "completed", (now - timedelta(days=1)).isoformat(sep=" ")),
+                ("page-old", "VIN-C", "completed", (now - timedelta(days=60)).isoformat(sep=" ")),
+                ("page-legacy-old_20260901_1200", "VIN-C", "stopped", None)
+            ]
+        )
+
+        status, summary = await self.request("GET", "/campaigns/summary")
+        self.assertEqual(status, 200)
+        self.assertEqual(summary["status_counts"]["stopped"], 3)
+        self.assertEqual(summary["status_counts"]["failed"], 1)
+
+        status, first_page = await self.request("GET", "/campaigns/page", {
+            "limit": 1, "offset": 0, "status": "stopped", "vin": "VIN-A"
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(first_page["total"], 2)
+        self.assertTrue(first_page["has_more"])
+        self.assertEqual([item["campaign_id"] for item in first_page["items"]], ["page-stopped-1"])
+
+        status, second_page = await self.request("GET", "/campaigns/page", {
+            "limit": 1, "offset": 1, "status": "stopped", "vin": "VIN-A"
+        })
+        self.assertEqual(status, 200)
+        self.assertFalse(second_page["has_more"])
+        self.assertEqual([item["campaign_id"] for item in second_page["items"]], ["page-stopped-2"])
+
+        status, recent_page = await self.request("GET", "/campaigns/page", {
+            "limit": 10, "offset": 0, "vin": "VIN-C", "days": 30
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(recent_page["total"], 1)
+        self.assertEqual([item["campaign_id"] for item in recent_page["items"]], ["page-recent"])
 
     async def test_actual_router_validates_required_parameters(self):
         status, result = await self.request("POST", "/register_tbm", {"vin": "VIN1"})

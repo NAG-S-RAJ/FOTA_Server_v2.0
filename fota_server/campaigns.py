@@ -417,6 +417,115 @@ async def delete_campaign(campaign_id: str):
     return {"status": "deleted"}
 
 
+def campaign_status_category(status):
+    value = str(status or "").strip().lower()
+    if value in ("pending", "created", "scheduled"):
+        return "created"
+    if value in ("completed", "executed"):
+        return "executed"
+    if value in ("stopped", "cancelled", "canceled"):
+        return "stopped"
+    if value == "closed":
+        return "closed"
+    if "fail" in value or value == "error":
+        return "failed"
+    if value in ("sent", "acknowledged", "running", "executing", "in_progress", "waiting_retry", "waiting_vehicle") \
+            or value.startswith("downloading"):
+        return "running"
+    return "other"
+
+
+def campaign_category_expression():
+    return """CASE
+        WHEN LOWER(status) IN ('pending', 'created', 'scheduled') THEN 'created'
+        WHEN LOWER(status) IN ('completed', 'executed') THEN 'executed'
+        WHEN LOWER(status) IN ('stopped', 'cancelled', 'canceled') THEN 'stopped'
+        WHEN LOWER(status) = 'closed' THEN 'closed'
+        WHEN LOWER(status) LIKE '%fail%' OR LOWER(status) = 'error' THEN 'failed'
+        WHEN LOWER(status) IN ('sent', 'acknowledged', 'running', 'executing', 'in_progress',
+                               'waiting_retry', 'waiting_vehicle')
+             OR LOWER(status) LIKE 'downloading%' THEN 'running'
+        ELSE 'other'
+    END"""
+
+
+@router.get("/campaigns/summary")
+async def get_campaign_summary():
+    database.ensure_connection()
+    database.cursor.execute("SELECT status, COUNT(*) FROM campaigns GROUP BY status")
+    status_counts = {key: 0 for key in ("created", "running", "executed", "failed", "stopped", "closed", "other")}
+    for status, count in database.cursor.fetchall():
+        status_counts[campaign_status_category(status)] += count
+    return {"total": sum(status_counts.values()), "status_counts": status_counts}
+
+
+@router.get("/campaigns/page")
+async def get_campaigns_page(limit: int = 10, offset: int = 0, status: str = "", vin: str = "",
+                             search: str = "", days: int = 0):
+    limit = min(max(limit, 1), 100)
+    offset = max(offset, 0)
+    days = min(max(days, 0), 3650)
+    filters = []
+    parameters = []
+    category_expression = campaign_category_expression()
+    status = status.strip().lower()
+    valid_statuses = {"active", "created", "running", "executed", "failed", "stopped", "closed", "other"}
+    if status in valid_statuses:
+        if status == "active":
+            filters.append(f"({category_expression}) IN ('created', 'running')")
+        else:
+            filters.append(f"({category_expression})=%s")
+            parameters.append(status)
+    if vin.strip():
+        filters.append("LOWER(COALESCE(vin, ''))=LOWER(%s)")
+        parameters.append(vin.strip())
+    if search.strip():
+        filters.append("(LOWER(campaign_id) LIKE %s OR LOWER(COALESCE(vin, '')) LIKE %s "
+                       "OR LOWER(COALESCE(campaign_name, '')) LIKE %s)")
+        pattern = f"%{search.strip().lower()}%"
+        parameters.extend((pattern, pattern, pattern))
+    if days:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        filters.append("(created_at >= %s OR (created_at IS NULL AND SUBSTR(campaign_id, -13) >= %s))")
+        parameters.extend((cutoff, cutoff.strftime("%Y%m%d_%H%M")))
+    where_clause = " WHERE " + " AND ".join(filters) if filters else ""
+
+    database.ensure_connection()
+    database.cursor.execute(
+        f"SELECT {category_expression}, COUNT(*) FROM campaigns{where_clause} GROUP BY 1",
+        parameters
+    )
+    status_counts = {key: 0 for key in ("created", "running", "executed", "failed", "stopped", "closed", "other")}
+    for category, count in database.cursor.fetchall():
+        status_counts[category] = count
+    total = sum(status_counts.values())
+
+    database.cursor.execute(f"""
+        SELECT campaign_id, vin, target_ecu, campaign_name, sgw_target_version,
+               spaak_target_version, sgw_firmware, spaak_firmware, status, created_at,
+               error_code, error_message, failed_at, max_retries, retry_count,
+               initiation, scheduled_at
+        FROM campaigns{where_clause}
+        ORDER BY created_at DESC NULLS LAST, campaign_id DESC
+        LIMIT %s OFFSET %s
+    """, [*parameters, limit, offset])
+    rows = database.cursor.fetchall()
+    items = [
+        {
+            "campaign_id": row[0], "vin": row[1], "target_ecu": row[2], "campaign_name": row[3],
+            "sgw_target_version": row[4], "spaak_target_version": row[5], "sgw_firmware": row[6],
+            "spaak_firmware": row[7], "status": row[8], "created_at": row[9], "error_code": row[10],
+            "error_message": row[11], "failed_at": row[12], "max_retries": row[13] or 0,
+            "retry_count": row[14] or 0, "initiation": row[15] or "immediate", "scheduled_at": row[16]
+        }
+        for row in rows
+    ]
+    return {
+        "items": items, "total": total, "offset": offset, "limit": limit,
+        "has_more": offset + len(items) < total, "status_counts": status_counts
+    }
+
+
 @router.get("/campaigns")
 async def get_campaigns():
 

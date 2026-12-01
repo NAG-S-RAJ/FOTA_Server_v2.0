@@ -116,9 +116,14 @@ async def get_logs():
     return state.logs
 
 
+@router.get("/logs/updates")
+async def get_log_updates(generation: str = "", after: int = 0):
+    return state.get_log_updates(generation, max(0, after))
+
+
 @router.delete("/logs")
 async def clear_logs():
-    state.logs.clear()
+    state.clear_logs()
     return {"status": "cleared"}
 
 
