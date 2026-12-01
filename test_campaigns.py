@@ -193,7 +193,7 @@ class CampaignServerTests(unittest.IsolatedAsyncioTestCase):
             "migrate_spaak_schema", "normalize_latest_firmware", "firmware_history", "version_key",
             "is_active_campaign_status", "campaign_timeout_error", "initialize_campaign_timers", "expire_stalled_campaigns",
             "close_expired_campaigns",
-            "campaign_progress_value", "campaign_lifespan", "campaign_payload", "fail_campaign",
+            "campaign_progress_value", "campaign_lifespan", "campaign_payload", "fail_campaign", "campaign_watchdog",
             "dispatch_waiting_campaigns", "record_campaign_event", "format_epoch", "start_scheduled_campaigns"
         })
 
@@ -732,8 +732,7 @@ class CampaignServerTests(unittest.IsolatedAsyncioTestCase):
         await self.namespace["get_campaigns"]()
         self.assertEqual(self.database.execute(
             "SELECT status FROM campaigns WHERE campaign_id='closed-on-read'"
-        ).fetchone()[0], "closed")
-
+        ).fetchone()[0], "stopped")
 
 class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -994,6 +993,13 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_lifespan_initializes_and_closes_database(self):
         started = asyncio.Event()
         cancelled = asyncio.Event()
+        startup_steps = []
+
+        def initialize_database():
+            startup_steps.append("database")
+
+        def close_expired_campaigns():
+            startup_steps.append("close_expired_campaigns")
 
         async def worker():
             started.set()
@@ -1002,12 +1008,15 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 cancelled.set()
 
-        with patch.object(self.database_module, "initialize_database") as initialize, \
+        with patch.object(self.database_module, "initialize_database", side_effect=initialize_database) as initialize, \
              patch.object(self.database_module, "close_database") as close, \
+             patch.object(self.application, "close_expired_campaigns", side_effect=close_expired_campaigns) as close_expired, \
              patch.object(self.application, "campaign_watchdog", worker):
             async with self.application.campaign_lifespan(self.app):
                 await asyncio.wait_for(started.wait(), timeout=1)
                 initialize.assert_called_once()
+            close_expired.assert_called_once()
+            self.assertEqual(startup_steps, ["database", "close_expired_campaigns"])
             close.assert_called_once()
         self.assertTrue(cancelled.is_set())
 

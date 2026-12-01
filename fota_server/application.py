@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 
 from . import config as settings, database, state
-from .campaigns import campaign_watchdog, router as campaigns_router
+from .campaigns import campaign_watchdog, close_expired_campaigns, router as campaigns_router
 from .firmware import router as firmware_router
 from .storage import router as storage_router
 from .vehicles import router as vehicles_router
@@ -127,6 +127,10 @@ async def campaign_lifespan(application):
     """Initialize shared services once and stop background work before closing the DB."""
     state.add_log("[SERVER][STARTING] initializing database and campaign watchdog")
     database.initialize_database()
+    try:
+        close_expired_campaigns()
+    except Exception as error:
+        state.add_log(f"[CAMPAIGN][AUTO_CLOSE_ERROR] {type(error).__name__}: {error}")
     os.makedirs(settings.UPLOAD_FOLDER, exist_ok=True)
     os.makedirs(settings.CAPTURE_FOLDER, exist_ok=True)
     watchdog = asyncio.create_task(campaign_watchdog())

@@ -391,7 +391,6 @@ async def delete_campaign(campaign_id: str):
 @router.get("/campaigns")
 async def get_campaigns():
 
-    close_expired_campaigns()
     database.ensure_connection()
 
     database.cursor.execute("""
@@ -454,7 +453,6 @@ CAMPAIGN_DETAIL_FIELDS = (
 
 @router.get("/campaign/{campaign_id}")
 async def get_campaign(campaign_id: str):
-    close_expired_campaigns(campaign_id)
     database.ensure_connection()
     database.cursor.execute(
         f"SELECT {', '.join(CAMPAIGN_DETAIL_FIELDS)} FROM campaigns WHERE campaign_id=%s",
