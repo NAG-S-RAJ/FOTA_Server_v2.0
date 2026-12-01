@@ -708,11 +708,23 @@ class CampaignServerTests(unittest.IsolatedAsyncioTestCase):
             VALUES (?, 'VIN1', ?, ?)""",
             records
         )
+        legacy_records = [
+            ("legacy-stopped_20261020_1200", "stopped", None),
+            ("recent-legacy-stopped_20261022_1200", "stopped", None)
+        ]
+        self.database.executemany(
+            """INSERT INTO campaigns
+            (campaign_id, vin, status, created_at)
+            VALUES (?, 'VIN1', ?, ?)""",
+            legacy_records
+        )
 
         closed = self.namespace["close_expired_campaigns"](now=now)
-        expected_closed = {record[0] for record in records[:5]}
+        expected_closed = {record[0] for record in records[:5]} | {legacy_records[0][0]}
         self.assertEqual(set(closed), expected_closed)
         statuses = dict(self.database.execute("SELECT campaign_id, status FROM campaigns").fetchall())
+        self.assertEqual(statuses[legacy_records[0][0]], "closed")
+        self.assertEqual(statuses[legacy_records[1][0]], "stopped")
         self.assertEqual(statuses["exactly-thirty-days"], "failed")
         self.assertEqual(statuses["recent-failed"], "failed")
         self.assertEqual(statuses["old-completed"], "completed")

@@ -266,15 +266,14 @@ async def expire_stalled_campaigns(now=None):
 def close_expired_campaigns(campaign_id=None, now=None):
     now = datetime.now(timezone.utc) if now is None else now
     cutoff = now - timedelta(days=settings.CAMPAIGN_AUTO_CLOSE_DAYS)
+    status_condition = """(
+        LOWER(status) LIKE %s OR LOWER(status) IN ('error', 'stopped', 'cancelled', 'canceled')
+    )"""
+    campaign_filter = " AND campaign_id=%s" if campaign_id is not None else ""
+    campaign_parameters = [campaign_id] if campaign_id is not None else []
     conditions = """
-        created_at < %s AND (
-            LOWER(status) LIKE %s OR LOWER(status) IN ('error', 'stopped', 'cancelled', 'canceled')
-        )
-    """
-    parameters = [cutoff, "%fail%"]
-    if campaign_id is not None:
-        conditions += " AND campaign_id=%s"
-        parameters.append(campaign_id)
+        created_at < %s AND
+    """ + status_condition + campaign_filter
     database.ensure_connection()
     database.cursor.execute(
         f"""
@@ -283,9 +282,39 @@ def close_expired_campaigns(campaign_id=None, now=None):
         WHERE {conditions}
         RETURNING campaign_id, vin
         """,
-        parameters
+        [cutoff, "%fail%", *campaign_parameters]
     )
     closed = database.cursor.fetchall()
+
+    database.cursor.execute(
+        f"""
+        SELECT campaign_id FROM campaigns
+        WHERE created_at IS NULL AND {status_condition}{campaign_filter}
+        """,
+        ["%fail%", *campaign_parameters]
+    )
+    for (legacy_campaign_id,) in database.cursor.fetchall():
+        id_parts = str(legacy_campaign_id).rsplit("_", 2)
+        if len(id_parts) != 3:
+            continue
+        try:
+            created_at = datetime.strptime(
+                f"{id_parts[1]}_{id_parts[2]}", "%Y%m%d_%H%M"
+            ).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if created_at >= cutoff:
+            continue
+        database.cursor.execute(
+            f"""
+            UPDATE campaigns SET status='closed'
+            WHERE campaign_id=%s AND created_at IS NULL AND {status_condition}
+            RETURNING campaign_id, vin
+            """,
+            [legacy_campaign_id, "%fail%"]
+        )
+        closed.extend(database.cursor.fetchall())
+
     database.conn.commit()
     for campaign_id, vin in closed:
         state.add_log(f"[CAMPAIGN][AUTO_CLOSED] campaign={campaign_id} vin={vin} "
