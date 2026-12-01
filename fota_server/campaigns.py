@@ -441,10 +441,10 @@ def campaign_category_expression():
         WHEN LOWER(status) IN ('completed', 'executed') THEN 'executed'
         WHEN LOWER(status) IN ('stopped', 'cancelled', 'canceled') THEN 'stopped'
         WHEN LOWER(status) = 'closed' THEN 'closed'
-        WHEN LOWER(status) LIKE '%fail%' OR LOWER(status) = 'error' THEN 'failed'
+        WHEN LOWER(status) LIKE '%%fail%%' OR LOWER(status) = 'error' THEN 'failed'
         WHEN LOWER(status) IN ('sent', 'acknowledged', 'running', 'executing', 'in_progress',
                                'waiting_retry', 'waiting_vehicle')
-             OR LOWER(status) LIKE 'downloading%' THEN 'running'
+             OR LOWER(status) LIKE 'downloading%%' THEN 'running'
         ELSE 'other'
     END"""
 

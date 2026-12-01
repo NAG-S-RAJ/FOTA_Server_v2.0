@@ -68,7 +68,7 @@ class DatabaseCursor:
         self.cursor = database.cursor()
 
     def execute(self, query, parameters=()):
-        self.cursor.execute(query.replace("%s", "?"), parameters)
+        self.cursor.execute(query.replace("%%", "%").replace("%s", "?"), parameters)
 
     def fetchone(self):
         return self.cursor.fetchone()
@@ -972,6 +972,12 @@ class ModularApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(summary["status_counts"]["stopped"], 3)
         self.assertEqual(summary["status_counts"]["failed"], 1)
+
+        status, unfiltered_page = await self.request("GET", "/campaigns/page", {
+            "limit": 10, "offset": 0, "status": "", "vin": "", "search": "", "days": 0
+        })
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(unfiltered_page["total"], 6)
 
         status, first_page = await self.request("GET", "/campaigns/page", {
             "limit": 1, "offset": 0, "status": "stopped", "vin": "VIN-A"
